@@ -1987,10 +1987,8 @@ final class Model: ObservableObject {
         AppDelegate.shared?.refreshSideNotch()
     }
 
-    /// Provider order shared by the rail and the opening preselection. The
-    /// pointer is already over the collapsed handle when the rail opens, so
-    /// selecting the item that will land under it avoids a second outer-panel
-    /// resize once SwiftUI's hover callback arrives.
+    /// Provider order shared by every side-notch surface. Quota changes must
+    /// never change this order while the pointer is moving through the rail.
     func sideNotchProviders() -> [String] {
         var providers = Set<String>()
         for limit in limits {
@@ -2005,25 +2003,6 @@ final class Model: ObservableObject {
             let right = Self.sideNotchProviderOrder.firstIndex(of: rhs) ?? Self.sideNotchProviderOrder.count
             return left == right ? lhs < rhs : left < right
         }
-    }
-
-    func sideNotchProvider(at point: NSPoint, screen: NSScreen) -> String? {
-        let providers = Array(sideNotchProviders().prefix(6))
-        guard !providers.isEmpty else { return nil }
-
-        let rail = SideNotchGeometry.frame(
-            in: screen.visibleFrame,
-            placement: sideNotchPlacement,
-            expanded: true,
-            hasDetail: false,
-            screenFrame: screen.frame,
-        )
-        let vertical = sideNotchEdge == "left" || sideNotchEdge == "right"
-        let position = vertical ? rail.maxY - point.y : point.x - rail.minX
-        let leadingPadding: CGFloat = vertical ? 8 + 28 : 8 + 26
-        let itemStride: CGFloat = 68
-        let index = Int(((position - leadingPadding - itemStride / 2) / itemStride).rounded())
-        return providers[max(0, min(providers.count - 1, index))]
     }
 
     func setStripMetric(_ value: String) {
@@ -2253,6 +2232,7 @@ private func humanCount(_ n: Double) -> String {
 enum SideNotchGeometry {
     static let collapsedThickness: CGFloat = 20
     static let collapsedLength: CGFloat = 66
+    static let hoverActivationInset: CGFloat = 14
     static let railWidth: CGFloat = 84
     static let railLength: CGFloat = 480
     static let detailWidth: CGFloat = 292
@@ -2854,18 +2834,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sideNotchIgnoredHoverPoint = nil
         }
         let inside = panel.frame.contains(pointer)
-        if inside && !model.sideNotchExpanded {
-            // The pointer is entering the collapsed handle, but the item it
-            // will hover after the rail unfolds is already knowable from its
-            // along-edge coordinate. Set it before the first layout pass so
-            // the opening spring has one target that includes the callout.
+        if !model.sideNotchExpanded {
+            // Give the edge handle a small, screen-bounded hover cushion. The
+            // rail starts expanding as the pointer approaches it, but the
+            // detail card is still driven exclusively by an actual item
+            // hover once the rail is visible.
+            let activationFrame: NSRect
             if let screen = sideNotchScreen() {
-                model.sideNotchSelectedProvider = model.sideNotchProvider(at: pointer, screen: screen)
+                let expanded = panel.frame.insetBy(
+                    dx: -SideNotchGeometry.hoverActivationInset,
+                    dy: -SideNotchGeometry.hoverActivationInset,
+                )
+                activationFrame = expanded.intersection(screen.frame)
             } else {
-                model.sideNotchSelectedProvider = nil
+                activationFrame = panel.frame
             }
-            setSideNotchExpanded(true)
-        } else if !inside && model.sideNotchExpanded {
+            if activationFrame.contains(pointer) {
+                model.sideNotchSelectedProvider = nil
+                setSideNotchExpanded(true)
+            }
+        } else if !inside {
             setSideNotchExpanded(false)
         }
     }
@@ -2940,6 +2928,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let expanded = model.sideNotchExpanded
         let hasDetail = model.sideNotchSelectedProvider != nil
+        // Let the first spring reveal the rail from the collapsed edge. A
+        // SwiftUI hover callback can arrive while that spring is still
+        // running; retargeting the AppKit panel from that intermediate frame
+        // makes the detail card appear to slide from an arbitrary x-position.
+        // The settled rail is the only valid origin for the detail resize.
+        if expanded,
+           hasDetail,
+           let driver = sideNotchSpringDriver,
+           case .opening = driver.motion {
+            return
+        }
         let frame = SideNotchGeometry.frame(
             in: visible,
             placement: model.sideNotchPlacement,
@@ -3003,6 +3002,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model?.sideNotchSelectedProvider = nil
         }
         handleSideNotchPointer()
+        if model?.sideNotchExpanded == true, model?.sideNotchSelectedProvider != nil {
+            // A provider may have become hovered during the opening rail
+            // spring. Now that the rail has a stable frame, grow the detail
+            // surface from that rail edge instead of from a transient frame.
+            layoutSideNotch()
+        }
     }
 
     private nonisolated func sideNotchSpringProgress(_ elapsed: TimeInterval, motion: SideNotchMotion) -> CGFloat {
@@ -4612,6 +4617,15 @@ struct SideNotchView: View {
                     .offset(x: model.sideNotchEdge == "right" ? 0 : railWidth, y: detailOffset)
             }
         }
+        // An offset child does not contribute to a ZStack's measured width.
+        // Give the composition the complete detail + gap + rail footprint so
+        // the rail remains visible when the card is attached on the right or
+        // left edge.
+        .frame(
+            width: selectedEntry == nil ? railWidth : detailWidth + detailGap + railWidth,
+            height: railLength,
+            alignment: .topLeading,
+        )
         .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.88, blendDuration: 0.08), value: model.sideNotchSelectedProvider)
     }
 
@@ -4624,6 +4638,14 @@ struct SideNotchView: View {
                     .offset(x: detailOffset, y: model.sideNotchEdge == "top" ? railWidth : 0)
             }
         }
+        // Match the full vertical footprint for top/bottom callouts. Without
+        // this explicit measurement, the rail offset for the bottom anchor
+        // can be clipped by the callout's smaller intrinsic height.
+        .frame(
+            width: railLength,
+            height: selectedEntry == nil ? railWidth : railWidth + detailHeight + detailGap,
+            alignment: .topLeading,
+        )
         .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.88, blendDuration: 0.08), value: model.sideNotchSelectedProvider)
     }
 
