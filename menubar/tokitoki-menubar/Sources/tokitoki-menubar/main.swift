@@ -4612,6 +4612,14 @@ struct SideNotchView: View {
                     .offset(x: model.sideNotchEdge == "right" ? 0 : railWidth, y: detailOffset)
             }
         }
+        // Offsets do not contribute to a ZStack's measured size. Keep the
+        // detail + gap + rail footprint explicit so the opening transform has
+        // one stable coordinate space, with the rail fixed at the edge.
+        .frame(
+            width: selectedEntry == nil ? railWidth : detailWidth + detailGap + railWidth,
+            height: railLength,
+            alignment: .topLeading,
+        )
         .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.88, blendDuration: 0.08), value: model.sideNotchSelectedProvider)
     }
 
@@ -4624,6 +4632,14 @@ struct SideNotchView: View {
                     .offset(x: detailOffset, y: model.sideNotchEdge == "top" ? railWidth : 0)
             }
         }
+        // Give top/bottom callouts a stable full footprint before SwiftUI's
+        // edge-anchored opening scale runs; otherwise the offset card can
+        // briefly define the container from the wrong origin.
+        .frame(
+            width: railLength,
+            height: selectedEntry == nil ? railWidth : railWidth + detailHeight + detailGap,
+            alignment: .topLeading,
+        )
         .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.88, blendDuration: 0.08), value: model.sideNotchSelectedProvider)
     }
 
