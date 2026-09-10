@@ -95,13 +95,15 @@ export interface TokitokiConfig {
     zeroStateCards?: boolean;
   };
   /**
-   * [ui] — visibility toggles for menubar/dashboard surfaces. Entries are
+   * [ui] — visibility toggles for bar/dashboard surfaces. Entries are
    * provider ids or `provider:account` pairs; hidden ones are excluded from
-   * the menubar payload / dashboard queries respectively.
+   * the bar payload / dashboard queries respectively.
    */
   ui?: {
     hidden?: {
-      /** Hidden from the menu-bar preview rows. */
+      /** Hidden from the bar preview rows. */
+      bar?: string[];
+      /** @deprecated pre-rename name for `bar`; still read, folded forward on write. */
       menubar?: string[];
       /** Hidden from the web dashboard. */
       dashboard?: string[];
@@ -111,7 +113,7 @@ export interface TokitokiConfig {
     /**
      * UPSTREAM providers hidden from the STATUS-BAR STRIP only (openai,
      * claude, opencode, openrouter, gemini, grok, cursor) — popover cards
-     * are unaffected. Distinct from hidden.menubar, which hides accounts
+     * are unaffected. Distinct from hidden.bar, which hides accounts
      * from the popover CARDS.
      */
     previewHidden?: string[];
