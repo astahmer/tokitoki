@@ -65,6 +65,19 @@ export interface TimeseriesPayload {
   series: Array<{ bucket: string; values: number[] }>;
 }
 
+export interface QuotaTimelinePayload {
+  accounts: Array<{ accountKey: string; capturedAt: string }>;
+  timeline: {
+    accountKey: string;
+    windowMinutes: number;
+    cycleStart: string;
+    resetsAt: string;
+    updatedAt: string;
+    quota: Array<{ at: string; remainingPct: number }>;
+    activity: Array<{ at: string; model: string; requests: number; tokens: number }>;
+  } | null;
+}
+
 export type BreakdownDimension = "harness" | "provider" | "model";
 export interface BreakdownPayload {
   by: BreakdownDimension;
@@ -139,6 +152,13 @@ export function fetchTimeseries(
   q.set("by", by);
   q.set("metric", metric);
   return get<TimeseriesPayload>(`/api/timeseries?${q.toString()}`);
+}
+
+export function fetchQuotaTimeline(account?: string): Promise<QuotaTimelinePayload> {
+  const q = new URLSearchParams();
+  if (account !== undefined) q.set("account", account);
+  const query = q.toString();
+  return get<QuotaTimelinePayload>(`/api/quota-timeline${query.length > 0 ? `?${query}` : ""}`);
 }
 
 export function fetchBreakdown(

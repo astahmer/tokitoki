@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { apiAnomalies, apiBreakdown, apiBudgets, apiExport, apiGrid, apiNotificationHistory, apiSessionDetail, apiSessionSearch, apiSessions, apiSources, apiSummary, apiTable, apiTimeseries, apiWidgetStatus, type WindowParams } from "./api.ts";
+import { apiAnomalies, apiBreakdown, apiBudgets, apiExport, apiGrid, apiNotificationHistory, apiQuotaTimeline, apiSessionDetail, apiSessionSearch, apiSessions, apiSources, apiSummary, apiTable, apiTimeseries, apiWidgetStatus, type WindowParams } from "./api.ts";
 import { atprotoConfig, buildSharePayload, describePayload, publishShare, readShareState, writeShareState } from "../share.ts";
 
 export interface WebServerOptions {
@@ -165,6 +165,8 @@ export function startWebServer(options: WebServerOptions = {}): Bun.Server<undef
         const days = Number(url.searchParams.get("days") ?? "30");
         return json(apiTimeseries(by, { ...win(), days: Number.isFinite(days) ? days : 30, metric: url.searchParams.get("metric") === "cost" ? "cost" : "tokens" }));
       }
+      case "/api/quota-timeline":
+        return json(apiQuotaTimeline(url.searchParams.get("account") ?? undefined));
       case "/api/breakdown": {
         const by = url.searchParams.get("by") ?? "model";
         const providers = url.searchParams.getAll("provider").filter((p) => p.length > 0);

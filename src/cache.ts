@@ -59,6 +59,35 @@ export interface QuotaSnapshotRow {
   /** Original event id; poll:* rows are authenticated/provider-live data. */
   eventId?: string;
 }
+
+export interface QuotaTimelineAccount {
+  accountKey: string;
+  capturedAt: string;
+}
+
+export interface QuotaTimelinePoint {
+  at: string;
+  remainingPct: number;
+}
+
+export interface QuotaActivityBucket {
+  at: string;
+  model: string;
+  requests: number;
+  tokens: number;
+}
+
+export interface QuotaTimeline {
+  accountKey: string;
+  windowMinutes: number;
+  cycleStart: string;
+  resetsAt: string;
+  updatedAt: string;
+  quota: QuotaTimelinePoint[];
+  activity: QuotaActivityBucket[];
+}
+
+const QUOTA_ACTIVITY_BUCKET_SECONDS = 15 * 60;
 export class EventCache {
   private db: Database;
   private repoStmtInsert: ReturnType<Database["prepare"]>;
@@ -713,6 +742,107 @@ export class EventCache {
       // table missing in pre-migration cache — treated as no embedded data
       return [];
     }
+  }
+
+  /** Accounts with weekly quota history and usage events under the same key. */
+  quotaTimelineAccounts(provider = "codex", windowMinutes = 10_080): QuotaTimelineAccount[] {
+    return this.db
+      .query(
+        `SELECT qs.account_key AS accountKey, MAX(qs.captured_at) AS capturedAt
+         FROM quota_snapshots qs
+         WHERE qs.provider = ? AND qs.window_minutes = ?
+           AND EXISTS (
+             SELECT 1 FROM events e
+             WHERE e.provider = qs.provider AND e.account_key = qs.account_key
+           )
+         GROUP BY qs.account_key
+         ORDER BY capturedAt DESC, accountKey`,
+      )
+      .all(provider, windowMinutes) as QuotaTimelineAccount[];
+  }
+
+  /**
+   * Current reset-cycle history for a weekly quota and matching model activity.
+   * Quota samples are reduced to the latest reading in each 15-minute bucket;
+   * model rows keep per-model request and token totals at the same cadence.
+   */
+  quotaTimeline(
+    accountKey: string,
+    opts: { provider?: string; windowMinutes?: number; now?: number } = {},
+  ): QuotaTimeline | null {
+    const provider = opts.provider ?? "codex";
+    const windowMinutes = opts.windowMinutes ?? 10_080;
+    const latest = this.db
+      .query(
+        `SELECT captured_at AS capturedAt, resets_at AS resetsAt
+         FROM quota_snapshots
+         WHERE provider = ? AND account_key = ? AND window_minutes = ?
+         ORDER BY captured_at DESC
+         LIMIT 1`,
+      )
+      .get(provider, accountKey, windowMinutes) as { capturedAt: string; resetsAt: number } | undefined;
+    if (latest === undefined) return null;
+
+    const cycleStartMs = (latest.resetsAt - windowMinutes * 60) * 1000;
+    const endMs = Math.min(opts.now ?? Date.now(), latest.resetsAt * 1000);
+    const cycleStart = new Date(cycleStartMs).toISOString();
+    const end = new Date(endMs).toISOString();
+    const snapshotRows = this.db
+      .query(
+        `SELECT captured_at AS at, used_pct AS usedPct
+         FROM quota_snapshots
+         WHERE provider = ? AND account_key = ? AND window_minutes = ?
+           AND resets_at = ? AND captured_at >= ? AND captured_at <= ?
+         ORDER BY captured_at`,
+      )
+      .all(provider, accountKey, windowMinutes, latest.resetsAt, cycleStart, end) as Array<{
+      at: string;
+      usedPct: number;
+    }>;
+
+    const quotaByBucket = new Map<number, QuotaTimelinePoint>();
+    for (const row of snapshotRows) {
+      const bucket = Math.floor(Date.parse(row.at) / (QUOTA_ACTIVITY_BUCKET_SECONDS * 1000));
+      quotaByBucket.set(bucket, {
+        at: row.at,
+        remainingPct: Math.max(0, Math.min(100, 100 - row.usedPct)),
+      });
+    }
+
+    const activity = this.db
+      .query(
+        `SELECT model,
+                (CAST(strftime('%s', ts) AS INTEGER) / ?) * ? AS bucketEpoch,
+                COUNT(*) AS requests,
+                SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) AS tokens
+         FROM events
+         WHERE provider = ? AND account_key = ? AND ts >= ? AND ts <= ?
+         GROUP BY model, bucketEpoch
+         ORDER BY bucketEpoch, model`,
+      )
+      .all(
+        QUOTA_ACTIVITY_BUCKET_SECONDS,
+        QUOTA_ACTIVITY_BUCKET_SECONDS,
+        provider,
+        accountKey,
+        cycleStart,
+        end,
+      ) as Array<{ model: string; bucketEpoch: number; requests: number; tokens: number | null }>;
+
+    return {
+      accountKey,
+      windowMinutes,
+      cycleStart,
+      resetsAt: new Date(latest.resetsAt * 1000).toISOString(),
+      updatedAt: latest.capturedAt,
+      quota: [...quotaByBucket.values()].sort((a, b) => a.at.localeCompare(b.at)),
+      activity: activity.map((row) => ({
+        at: new Date(row.bucketEpoch * 1000).toISOString(),
+        model: row.model,
+        requests: row.requests,
+        tokens: row.tokens ?? 0,
+      })),
+    };
   }
 
   /** Stable provider identities attached to the latest polled snapshots. */

@@ -1,4 +1,4 @@
-import { EventCache, type AggRow } from "../cache.ts";
+import { EventCache, type AggRow, type QuotaTimeline } from "../cache.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -194,6 +194,31 @@ export function apiTimeseries(
           return i >= 0 ? s.values[i]! : 0;
         }),
       })),
+    };
+  });
+}
+
+export interface QuotaTimelinePayload {
+  accounts: Array<{ accountKey: string; capturedAt: string }>;
+  timeline: QuotaTimeline | null;
+}
+
+/** Current Codex weekly quota remaining, aligned with same-account model usage. */
+export function apiQuotaTimeline(accountKey?: string): QuotaTimelinePayload {
+  return withCache((cache) => {
+    const accounts = cache.quotaTimelineAccounts("codex", 10_080);
+    if (accounts.length === 0) return { accounts, timeline: null };
+
+    const selected = accountKey === undefined
+      ? accounts[0]!
+      : accounts.find((account) => account.accountKey === accountKey);
+    if (selected === undefined) {
+      throw new Error(`unknown Codex quota account: ${accountKey}`);
+    }
+
+    return {
+      accounts,
+      timeline: cache.quotaTimeline(selected.accountKey, { provider: "codex", windowMinutes: 10_080 }),
     };
   });
 }

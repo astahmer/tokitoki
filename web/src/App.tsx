@@ -5,10 +5,12 @@ import { Button, Surface, Tabs } from "@cloudflare/kumo";
 import {
   exportUrl,
   fetchGrid,
+  fetchQuotaTimeline,
   fetchSummary,
   fetchTable,
   fetchTimeseries,
   type GridCell,
+  type QuotaTimelinePayload,
   type SummaryPayload,
   type TablePayload,
   type TimeseriesPayload,
@@ -28,6 +30,7 @@ import { applyMode, effectiveMode, persistMode, resolveInitialMode, watchSystemM
 const SummaryCards = lazy(() => import("./components/SummaryCards").then((m) => ({ default: m.SummaryCards })));
 const UsageTable = lazy(() => import("./components/UsageTable").then((m) => ({ default: m.UsageTable })));
 const TimeseriesChart = lazy(() => import("./components/TimeseriesChart").then((m) => ({ default: m.TimeseriesChart })));
+const QuotaTimelineChart = lazy(() => import("./components/QuotaTimelineChart").then((m) => ({ default: m.QuotaTimelineChart })));
 const SpendDistribution = lazy(() => import("./components/SpendDistribution").then((m) => ({ default: m.SpendDistribution })));
 const CalendarGrid = lazy(() => import("./components/CalendarGrid").then((m) => ({ default: m.CalendarGrid })));
 const ToolsView = lazy(() => import("./components/ToolsView").then((m) => ({ default: m.ToolsView })));
@@ -177,6 +180,11 @@ export function App() {
         tsMetric,
       ),
     [dimension, rangeKey, tsMetric, refreshTick],
+  );
+  const [quotaAccount, setQuotaAccount] = useState<string | undefined>();
+  const quotaTimeline = useAsyncStaleWhileRevalidate<QuotaTimelinePayload>(
+    () => fetchQuotaTimeline(quotaAccount),
+    [quotaAccount, refreshTick],
   );
   const grid = useAsyncStaleWhileRevalidate<{ metric: string; cells: GridCell[] }>(
     () => fetchGrid(365, "tokens"),
@@ -386,6 +394,36 @@ export function App() {
               <SpendDistribution win={win} providers={providers} />
             </Panel>
           </div>
+
+          <Panel className={`mb-4 ${refreshingClass}`}>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <Heading>Codex weekly quota · remaining and model activity</Heading>
+                <p className="-mt-2 text-[10px] text-kumo-subtle">quota history aligned with requests in 15-minute intervals</p>
+              </div>
+              {quotaTimeline.state === "ok" && quotaTimeline.data.accounts.length > 1 && (
+                <select
+                  aria-label="Codex quota account"
+                  value={quotaTimeline.data.timeline?.accountKey ?? quotaTimeline.data.accounts[0]!.accountKey}
+                  onChange={(event) => setQuotaAccount(event.currentTarget.value)}
+                  className="rounded-md border border-kumo-border bg-kumo-base px-2 py-1 text-xs text-kumo-default"
+                >
+                  {quotaTimeline.data.accounts.map((item) => (
+                    <option key={item.accountKey} value={item.accountKey}>{item.accountKey}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+            {quotaTimeline.state === "loading" ? (
+              <SkeletonBlock className="h-64" />
+            ) : quotaTimeline.state === "error" ? (
+              <EmptyState message={`quota timeline unavailable: ${quotaTimeline.error}`} />
+            ) : quotaTimeline.data.accounts.length === 0 ? (
+              <EmptyState message="no Codex weekly quota snapshots yet — refresh quota data to start a timeline" />
+            ) : (
+              <QuotaTimelineChart data={quotaTimeline.data} />
+            )}
+          </Panel>
 
           {table.state === "error" && <ErrorNote error={table.error} />}
           {table.state === "loading" ? (

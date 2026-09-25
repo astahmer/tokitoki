@@ -364,6 +364,8 @@ src/web/api.ts ◀── same aggregation as the CLI (EventCache) ── /api/* 
   previous window, plan gauges), evolution chart, donut share, and a
   GitHub-style calendar heatmap (`/api/grid`, metric switchable; the same
   grid exists on the CLI as `tokitoki grid`).
+- Codex quota timeline: weekly remaining percentage alongside per-model
+  request activity, aligned in 15-minute buckets from stored quota snapshots.
 - Account emails: providers expose the logged-in address read live from
   local harness stores (claude-code → ~/.claude.json oauthAccount;
   codex → JWT payload in ~/.codex/auth.json; pi/opencode are key-only →
