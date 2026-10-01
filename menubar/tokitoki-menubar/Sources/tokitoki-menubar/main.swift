@@ -494,6 +494,7 @@ final class Model: ObservableObject {
     /// opencode, openrouter… — not harnesses), each with stacked "NN%" lines
     /// for real quotas or a single "~NN%" usage-relative estimate.
     @Published var previewGroups: [(provider: String, lines: [String])] = []
+    @Published var aiAccountsPreviewGroups: [(provider: String, lines: [String])] = []
     @Published var knownProviders: [String] = []
     @Published var menubarHidden: Set<String> = []
     /// Popover card layout from the payload: ordered ids + hidden flags.
@@ -581,6 +582,9 @@ final class Model: ObservableObject {
     /// an older payload cannot overwrite a newer optimistic setting.
     private var refreshGeneration = 0
     private var invocation: CLIInvocation = CLIInvocation(executable: URL(fileURLWithPath: "/usr/bin/false"), prefixArgs: [])
+    private var aiAccountsInvocation: CLIInvocation = CLIInvocation(executable: URL(fileURLWithPath: "/usr/bin/false"), prefixArgs: [])
+    private var aiAccountsRefreshAt: Date?
+    private var aiAccountsRefreshInFlight = false
     private var lastLevels: [String: Int] = [:]
     private var notifiedKeys: Set<String> = []
     private var quotaObservations: [String: QuotaObservation] = [:]
@@ -1249,6 +1253,11 @@ final class Model: ObservableObject {
 
     func start(invocation: CLIInvocation) {
         self.invocation = invocation
+        self.aiAccountsInvocation = resolveBBInvocation()
+        Task { @MainActor in await self.refreshAIAccountsPreview(force: true) }
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.refreshAIAccountsPreview() }
+        }
         dbg("start · exec=\(invocation.executable.path) prefix=\(invocation.prefixArgs)")
         notifiedKeys = Self.loadNotifiedKeys()
         notificationHistory = Self.loadNotificationHistory()
@@ -1276,6 +1285,47 @@ final class Model: ObservableObject {
                     Task { @MainActor in AppDelegate.shared?.showTestContextMenu() }
                 }
             }
+        }
+    }
+
+    @MainActor
+    private func refreshAIAccountsPreview(force: Bool = false) async {
+        if aiAccountsRefreshInFlight { return }
+        if !force, let refreshedAt = aiAccountsRefreshAt, Date().timeIntervalSince(refreshedAt) < 60 { return }
+        aiAccountsRefreshInFlight = true
+        defer { aiAccountsRefreshInFlight = false }
+        do {
+            let output = try await Self.runCLI(aiAccountsInvocation, ["ai-accounts", "usage", "--json"])
+            guard let data = output.data(using: .utf8) else { throw URLError(.cannotDecodeContentData) }
+            let payload = try JSONDecoder().decode(AIAccountsUsagePayload.self, from: data)
+            aiAccountsPreviewGroups = Self.aiAccountsStripGroups(payload)
+            aiAccountsRefreshAt = Date()
+            AppDelegate.shared?.syncButtonTitle(title)
+        } catch {
+            aiAccountsPreviewGroups = []
+            dbg("AI Accounts menu bar preview unavailable: \(error.localizedDescription)")
+            AppDelegate.shared?.syncButtonTitle(title)
+        }
+    }
+
+    nonisolated private static func aiAccountsStripGroups(_ payload: AIAccountsUsagePayload) -> [(provider: String, lines: [String])] {
+        let accounts = Dictionary(uniqueKeysWithValues: payload.accounts.map { ($0.id, $0) })
+        var grouped = [String: [String]]()
+        for quota in payload.quota {
+            guard let account = accounts[quota.accountId] else { continue }
+            let provider: String
+            switch account.provider {
+            case "codex": provider = "openai"
+            case "opencode-go": provider = "opencode"
+            default: continue
+            }
+            let percent = "\(Int(quota.remainingPercent.rounded()))%"
+            let reset = quota.resetsAt.flatMap(aiAccountsResetLabel)
+            grouped[provider, default: []].append(reset.map { "\(percent) · \($0)" } ?? percent)
+        }
+        return ["openai", "opencode"].compactMap { provider in
+            guard let lines = grouped[provider], !lines.isEmpty else { return nil }
+            return (provider: provider, lines: lines)
         }
     }
 
@@ -1465,7 +1515,7 @@ final class Model: ObservableObject {
                     exhaustedBehavior: stripExhausted,
                     menubarHidden: menubarHidden
                 )
-                let newTitle = composeTitle(today: p.today, preview: self.previewEnabled ? Self.previewText(p.limits ?? [], cfg: p.uiPreview, labeled: self.previewMode == "hover", menubarHidden: menubarHidden) : nil, hovering: isHovering, mode: self.previewMode)
+                let newTitle = composeTitle(today: p.today, preview: nil, hovering: isHovering, mode: self.previewMode)
                 setTitleIfChanged(newTitle)
                 self.errorText = nil
                 self.errorDetails = nil
@@ -2021,13 +2071,8 @@ final class Model: ObservableObject {
     /// the NSStatusItem button. Without it, the strip stays stale until the
     /// next poll tick or an explicit "Refresh & Scan".
     func refreshTitleNow() {
-        let preview = previewEnabled ? Self.previewText(
-            currentPayloadForTitle?.limits ?? limits,
-            cfg: currentPreviewCfg,
-            labeled: previewMode == "hover",
-            menubarHidden: menubarHidden,
-        ) : nil
-        setTitleIfChanged(composeTitle(today: currentPayloadForTitle?.today, preview: preview, hovering: isHovering, mode: previewMode))
+        setTitleIfChanged(composeTitle(today: currentPayloadForTitle?.today, preview: nil, hovering: isHovering, mode: previewMode))
+        AppDelegate.shared?.syncButtonTitle(title)
     }
 
     func setPreviewMode(_ value: String) {
@@ -2563,7 +2608,7 @@ final class Model: ObservableObject {
             guard oldValue != isHovering else { return }
             let p = currentPayloadForTitle
             let t = composeTitle(today: p?.today,
-                                 preview: previewEnabled ? Self.previewText(p?.limits ?? [], cfg: currentPreviewCfg, labeled: previewMode == "hover", menubarHidden: menubarHidden) : nil,
+                                 preview: nil,
                                  hovering: isHovering,
                                  mode: previewMode)
             setTitleIfChanged(t)
@@ -3069,7 +3114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem?.button else { return }
         guard let model else { return }
         let showPreview = model.previewEnabled && (model.previewMode != "hover" || model.isHovering)
-        let entries = showPreview ? model.previewGroups : []
+        let entries = showPreview ? model.aiAccountsPreviewGroups : []
 
         // Fingerprint of everything the strip renders, for memoization.
         let fingerprint = entries.map { "\($0.provider):\($0.lines.joined(separator: "+"))" }.joined(separator: ",")
@@ -3755,7 +3800,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "todayRows": model.today?.rows.count ?? 0,
             "hasPie": hasPie,
             "hasHistory": model.history?.days.isEmpty == false,
-            "previewGroups": model.previewGroups.map { ["provider": $0.provider, "lines": $0.lines] },
+            "previewGroups": model.aiAccountsPreviewGroups.map { ["provider": $0.provider, "lines": $0.lines] },
             "limitCards": model.limits.count,
             // Diagnostics: what each card actually renders for its primary window.
             "countdowns": model.limits.reduce(into: [:]) { acc, l in
@@ -4258,6 +4303,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+private struct AIAccountsUsagePayload: Decodable {
+    struct Account: Decodable {
+        let id: String
+        let provider: String
+    }
+    struct Quota: Decodable {
+        let accountId: String
+        let remainingPercent: Double
+        let resetsAt: String?
+    }
+    let accounts: [Account]
+    let quota: [Quota]
+}
+
+private func aiAccountsResetLabel(_ timestamp: String) -> String? {
+    let fractionalFormatter = ISO8601DateFormatter()
+    fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let resetAt = fractionalFormatter.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp)
+    guard let resetAt else { return nil }
+    let minutes = max(0, Int(resetAt.timeIntervalSinceNow / 60))
+    if minutes < 60 { return "\(minutes)m" }
+    let hours = minutes / 60
+    if hours < 24 { return "\(hours)h\(minutes % 60)m" }
+    return "\(hours / 24)d\(hours % 24)h"
+}
+
 /// How to invoke the CLI: `bun src/cli.ts` preferred (always current),
 /// compiled dist binary only as a bun-less fallback.
 struct CLIInvocation {
@@ -4267,6 +4338,25 @@ struct CLIInvocation {
 
 /// Locate the CLI by walking up from this binary (repo layout);
 /// $TOKITOKI_BIN override wins.
+func resolveBBInvocation() -> CLIInvocation {
+    func cliURL(_ path: String) -> URL {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+    }
+    if let override = ProcessInfo.processInfo.environment["BB_CLI"], !override.isEmpty {
+        let url = cliURL(override)
+        if FileManager.default.isExecutableFile(atPath: url.path) {
+            return CLIInvocation(executable: url, prefixArgs: [])
+        }
+    }
+    for candidate in ["~/.nix-profile/bin/bb", "/run/current-system/sw/bin/bb", "/opt/homebrew/bin/bb", "/usr/local/bin/bb"] {
+        let url = cliURL(candidate)
+        if FileManager.default.isExecutableFile(atPath: url.path) {
+            return CLIInvocation(executable: url, prefixArgs: [])
+        }
+    }
+    return CLIInvocation(executable: URL(fileURLWithPath: "/usr/bin/env"), prefixArgs: ["bb"])
+}
+
 func resolveInvocation() -> CLIInvocation {
     func cliURL(_ s: String) -> URL {
         URL(fileURLWithPath: (s as NSString).expandingTildeInPath)
