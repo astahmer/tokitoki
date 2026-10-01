@@ -186,6 +186,9 @@ export function App() {
     () => fetchQuotaTimeline(quotaAccount),
     [quotaAccount, refreshTick],
   );
+  const quotaTimelineMatchesSelection =
+    quotaTimeline.state === "ok" &&
+    (quotaAccount === undefined || quotaTimeline.data.timeline?.accountKey === quotaAccount);
   const grid = useAsyncStaleWhileRevalidate<{ metric: string; cells: GridCell[] }>(
     () => fetchGrid(365, "tokens"),
     [refreshTick],
@@ -399,12 +402,12 @@ export function App() {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <Heading>Codex weekly quota · remaining and model activity</Heading>
-                <p className="-mt-2 text-[10px] text-kumo-subtle">quota history aligned with requests in 15-minute intervals</p>
+                <p className="mt-1 text-[10px] text-kumo-subtle">quota history aligned with requests in 15-minute intervals</p>
               </div>
               {quotaTimeline.state === "ok" && quotaTimeline.data.accounts.length > 1 && (
                 <select
                   aria-label="Codex quota account"
-                  value={quotaTimeline.data.timeline?.accountKey ?? quotaTimeline.data.accounts[0]!.accountKey}
+                  value={quotaAccount ?? quotaTimeline.data.timeline?.accountKey ?? quotaTimeline.data.accounts[0]!.accountKey}
                   onChange={(event) => setQuotaAccount(event.currentTarget.value)}
                   className="rounded-md border border-kumo-border bg-kumo-base px-2 py-1 text-xs text-kumo-default"
                 >
@@ -414,7 +417,7 @@ export function App() {
                 </select>
               )}
             </div>
-            {quotaTimeline.state === "loading" ? (
+            {quotaTimeline.state === "loading" || (quotaTimeline.state === "ok" && !quotaTimelineMatchesSelection) ? (
               <SkeletonBlock className="h-64" />
             ) : quotaTimeline.state === "error" ? (
               <EmptyState message={`quota timeline unavailable: ${quotaTimeline.error}`} />

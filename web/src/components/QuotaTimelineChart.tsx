@@ -29,7 +29,7 @@ export function QuotaTimelineChart({
     if (timeline === null) return null;
 
     const from = Date.parse(timeline.cycleStart);
-    const to = Date.parse(timeline.resetsAt);
+    const to = Math.min(Date.now(), Date.parse(timeline.resetsAt));
     const x = (iso: string): number => LEFT + ((Date.parse(iso) - from) / (to - from)) * (RIGHT - LEFT);
     const y = (remaining: number): number =>
       QUOTA_BOTTOM - (Math.max(0, Math.min(100, remaining)) / 100) * (QUOTA_BOTTOM - QUOTA_TOP);
@@ -65,7 +65,7 @@ export function QuotaTimelineChart({
     const bars = [...buckets.entries()].map(([epoch, counts]) => {
       let bottom = ACTIVITY_BOTTOM;
       const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
-      const bucketX = LEFT + ((epoch - from) / (to - from)) * (RIGHT - LEFT);
+      const bucketX = LEFT + ((Math.max(epoch, from) - from) / (to - from)) * (RIGHT - LEFT);
       const rects = models.flatMap((model, index) => {
         const count = counts.get(model) ?? 0;
         if (count === 0) return [];
@@ -85,7 +85,18 @@ export function QuotaTimelineChart({
 
     const tickTimes = Array.from({ length: 5 }, (_, index) => from + ((to - from) * index) / 4);
     const current = quota.at(-1) ?? null;
-    return { path, quota, bars, models, tickTimes, x, y, current, maxRequests };
+    return {
+      path,
+      quota,
+      bars,
+      models,
+      tickTimes,
+      tickWithTime: to - from < 24 * 60 * 60_000,
+      x,
+      y,
+      current,
+      maxRequests,
+    };
   }, [timeline]);
 
   if (timeline === null) {
@@ -150,7 +161,7 @@ export function QuotaTimelineChart({
           const at = new Date(time).toISOString();
           return (
             <text key={time} x={chart.x(at)} y="232" textAnchor="middle" fill="currentColor" opacity="0.62" fontSize="10">
-              {localLabel(at)}
+              {localLabel(at, chart.tickWithTime)}
             </text>
           );
         })}
@@ -167,7 +178,9 @@ export function QuotaTimelineChart({
         ))}
       </div>
       {timeline.quota.length < 2 && (
-        <p className="mt-2 text-[10px] text-kumo-subtle">More quota refreshes will fill in the remaining-percent line.</p>
+        <p className="mt-2 text-[10px] text-kumo-subtle">
+          Only one quota snapshot is available in this reset cycle, so there is no trend yet.
+        </p>
       )}
     </div>
   );
